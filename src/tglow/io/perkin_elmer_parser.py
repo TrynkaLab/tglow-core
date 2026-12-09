@@ -382,7 +382,7 @@ class PerkinElmerParser(object):
         for well in self.wells:
             iq = ImageQuery("", well["row"], well["col"], "")
             
-            line = f"{iq.get_well_id()}\t{iq.get_well_id()[0]}\t{well['col']}\t{self.plate['name']}\t{self.index_file}\n"
+            line = f"{iq.get_well_id()}\t{iq.get_row_letter()}\t{well['col']}\t{self.plate['name']}\t{self.index_file}\n"
             
             manifest.write(line)
         

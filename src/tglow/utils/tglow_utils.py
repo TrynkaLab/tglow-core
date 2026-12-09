@@ -100,25 +100,47 @@ def get_channel_channel_info(index_xml) -> dict:
             
     return channel_info
 
-# Build dict linking letters to number
-def build_well_index(upper=True, invert=False, rows_as_string=False) -> dict:
-    if (upper):
-        chars = string.ascii_uppercase
-    else:
-        chars = string.ascii_lowercase
-    
-    nums = list(range(1, len(chars)))
-    
+# Plate rows are labelled A..Z, then AA, AB, ... (1536-well plates go up to AF).
+# 702 rows covers every one- and two-letter label (A..ZZ)
+MAX_PLATE_ROWS = 702
+
+
+def row_number_to_label(row, upper=True) -> str:
+    """1-based row number -> row label: 1 -> 'A', 26 -> 'Z', 27 -> 'AA', 32 -> 'AF'."""
+    row = int(row)
+    if row < 1:
+        raise ValueError(f"Row number must be >= 1, got {row}")
+    chars = string.ascii_uppercase if upper else string.ascii_lowercase
+    label = ""
+    while row > 0:
+        row, rem = divmod(row - 1, 26)
+        label = chars[rem] + label
+    return label
+
+
+def row_label_to_number(label) -> int:
+    """Row label -> 1-based row number: 'A' -> 1, 'Z' -> 26, 'AA' -> 27, 'AF' -> 32. Case-insensitive."""
+    if not isinstance(label, str) or not label.isalpha() or not label.isascii():
+        raise ValueError(f"Not a valid row label: {label!r}")
+    num = 0
+    for ch in label.upper():
+        num = num * 26 + (string.ascii_uppercase.index(ch) + 1)
+    return num
+
+
+# Build dict linking row labels (A, B, ..., Z, AA, AB, ...) to 1-based row numbers
+def build_well_index(upper=True, invert=False, rows_as_string=False, n_rows=MAX_PLATE_ROWS) -> dict:
+    labels = [row_number_to_label(i, upper=upper) for i in range(1, n_rows + 1)]
+    nums = list(range(1, n_rows + 1))
+
     if rows_as_string:
-        for i in range(0, len(nums)):
-            nums[i] = str(nums[i])
-        #nums=list([str(nums)for num in nums])
+        nums = [str(num) for num in nums]
 
     if (invert):
-        idx = dict(zip(nums,chars))
+        idx = dict(zip(nums, labels))
     else:
-        idx = dict(zip(chars,nums))
-    
+        idx = dict(zip(labels, nums))
+
     return(idx)
 
 

@@ -53,6 +53,7 @@
   .explain-body > *:last-child { margin-bottom: 0; }
   .explain-body ul, .explain-body ol { padding-left: 1.3rem; margin: 0.5rem 0; }
   .explain-body li { margin-bottom: 0.3rem; }
+  table.warn-table tr.level-info td { opacity: 0.75; }
   table.warn-table td.warn-msg { text-align: left; font-weight: 400; font-size: 0.8rem; }
   table.warn-table th { text-align: left; padding: 0.3rem 0.4rem; font-size: 0.75rem; opacity: 0.6; text-transform: uppercase; letter-spacing: 0.04em; }
   table.data-table { border-collapse: collapse; width: 100%; margin-bottom: 1.5rem; }
@@ -322,6 +323,9 @@
   whose correlation falls below <code>sc_registration_thresh</code> are dropped from the measurements
   feeding the Intensities and Scaling tabs, so poor registration shows up here as data loss rather
   than as silently wrong intensities.</p>
+  <p>The heatmaps show, per well, the percentage of its cells that pass that threshold. A spatial
+  pattern (an edge, a row, a run of neighbouring wells) points at a plate-level problem such as
+  focus or a shifted plate rather than at individual cells.</p>
   <p>The density plot shows the distribution of that correlation with the threshold marked. A single
   peak well above the threshold is what you want. A second peak near zero means a subset of cells
   failed to align. The sample images show the worst and best aligning fields, so the failure mode can
@@ -350,6 +354,15 @@
           <tr><td class="label">Total cells</td><td>{{ registration.stats.n_total_cells }}</td></tr>
         </table>
       </div>
+
+      {% if registration.heatmaps_html %}
+      <h3>Cells passing registration QC per well</h3>
+      <div class="grid grid-center">
+      {% for plate, html in registration.heatmaps_html.items() %}
+        <div class="grid-item">{{ html | safe }}</div>
+      {% endfor %}
+      </div>
+      {% endif %}
 
       {# Worst first - a bad alignment is what you open this tab to find. #}
       {% for group, label in [("worst", "Worst aligning fields"), ("best", "Best aligning fields")] %}
@@ -648,13 +661,15 @@
 
     <div class="tab-main">
       {% if scaling.warnings_checked %}
-      <div class="warn-box{{ ' warn-box-empty' if not scaling.warnings else '' }}">
-        <h3>Warnings</h3>
+      {# Neutral styling unless something is an actual warning - info rows alone are not a problem #}
+      <div class="warn-box{{ ' warn-box-empty' if not scaling.n_warnings else '' }}">
+        <h3>{{ 'Warnings' if scaling.n_warnings or not scaling.warnings else 'Notes' }}</h3>
         {% if scaling.warnings %}
         <table class="stats warn-table">
-          <tr><th>Source</th><th>Category</th><th>Channel</th><th>Message</th></tr>
+          <tr><th>Level</th><th>Source</th><th>Category</th><th>Channel</th><th>Message</th></tr>
           {% for w in scaling.warnings %}
-          <tr>
+          <tr class="level-{{ w.level }}">
+            <td class="label">{{ w.level | upper }}</td>
             <td class="label">{{ w.source }}</td>
             <td class="label">{{ w.category }}</td>
             <td class="label">{{ w.channel }}</td>
