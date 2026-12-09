@@ -90,21 +90,21 @@ class ImageQuery:
     
     def get_row_letter(self):
         """Return the alphabetical row label for `row` (e.g. 'A')."""
-        return f"{string.ascii_uppercase[int(self.row)-1]}"
+        return ImageQuery.ID_TO_ROW[str(int(self.row))]
     
     def well_id_to_index(well_id) -> tuple:
-        """Convert a well id string (e.g. 'A01') to a (row, col) tuple.
+        """Convert a well id string (e.g. 'A01', or 'AF48' on a 1536-well plate) to a (row, col) tuple.
 
         Returns (row_index:int, col_index:int). Raises Exception on invalid
         format.
         """
-        pat = re.compile(r'^([a-z])(\d+)', flags=re.IGNORECASE)
+        pat = re.compile(r'^([a-z]{1,2})(\d+)', flags=re.IGNORECASE)
         match = re.match(pat, well_id)
         if match:
-            row = match.group(1)
+            row = match.group(1).upper()
             col = int(match.group(2))
         else:
-            raise Exception(f"No match found for {well_id}, does not match ^[a-Z]\d+")
+            raise Exception(f"No match found for {well_id}, does not match ^[a-Z]{{1,2}}\\d+")
         return (int(ImageQuery.ROW_TO_ID[row]), col)
         
     

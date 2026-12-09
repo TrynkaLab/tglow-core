@@ -25,7 +25,7 @@ from skimage import filters
 
 from tglow.io.image_query import ImageQuery
 from tglow.io.perkin_elmer_parser import PerkinElmerParser
-from tglow.utils.tglow_utils import default_to_regular
+from tglow.utils.tglow_utils import default_to_regular, build_well_index
 
 # Logging
 logging.basicConfig(format='%(asctime)s %(message)s')
@@ -237,28 +237,37 @@ class PerkinElmerRawReader(IndexedImageReader):
 class AICSImageReader():
     """Reads image data from ome tiffs in a folder structure /plate/row/col/field.ome.tiff where field.ome.tiff is a CZYX array"""
     
+    # Both spellings of the OME-TIFF extension - converters such as bfconvert and Fiji often
+    # write .ome.tif
+    DEFAULT_PATTERNS = ["*.ome.tiff", "*.ome.tif"]
+
     def __init__(self, path, plates_filter=None, fields_filter=None, blacklist=None, dtype=np.uint16, resolution=None, pattern=None) -> None:
+        """pattern is a glob (or list of globs, unioned) matched in each <plate>/<row>/<col>
+        folder; defaults to DEFAULT_PATTERNS (*.ome.tiff and *.ome.tif)."""
         self.path = path
         self.plates_filter = plates_filter
         self.fields_filter = fields_filter
-        
+
         if blacklist is None:
             self.blacklist = []
         else:
             self.blacklist = blacklist
-            
-            
+
+
         if pattern is None:
-            self.pattern="*.ome.tiff"
+            self.pattern = list(self.DEFAULT_PATTERNS)
         else:
             self.pattern = pattern
+
+        # Patterns as a list, for globbing; self.pattern keeps what the caller passed
+        self.patterns = [self.pattern] if isinstance(self.pattern, str) else list(self.pattern)
         
         self.__build_index__()
 
     def _deprecated_build_index__(self):
         
         wells = os.listdir(self.path)
-        pattern = re.compile(r"^[A-Z]\d+$")
+        pattern = re.compile(r"^[A-Z]{1,2}\d+$")
         wells = [s for s in wells if pattern.match(s)]
         
         plate = os.path.basename(self.path)
@@ -287,9 +296,8 @@ class AICSImageReader():
         nested_dict = lambda: collections.defaultdict(nested_dict)
         index = nested_dict()
         
-        chars = string.ascii_uppercase
-        nums = list(range(1, len(chars)))
-        conv = dict(zip(chars,nums))
+        # Row folder name (A, ..., Z, AA, ..., AF on 1536-well plates) -> 1-based row number
+        conv = build_well_index()
 
         nplates=0
         nwells=0
@@ -305,6 +313,8 @@ class AICSImageReader():
         fields_dict = nested_dict()
 
         self.suffix=None
+        # (plate, row, col, field) -> file path, see read_image
+        self.paths = {}
 
         for plate in plates:
             rows = self.__list_directories__(f"{self.path}/{plate}")
@@ -335,18 +345,38 @@ class AICSImageReader():
                     nwells = nwells+1
                     wells[plate].add(well)
                     
-                    # Sorted so the image order (and so any seeded random sampling) is filesystem independent
-                    fields = sorted(glob.glob(f"{self.path}/{plate}/{row}/{col}/{self.pattern}"))
-                    
-                    if self.suffix is None:
-                        filename = os.path.basename(os.path.normpath(fields[0]))
-                        self.suffix = re.sub("^\d+", "", filename, count=1)
+                    # Sorted so the image order (and so any seeded random sampling) is filesystem independent.
+                    # A set first, as the patterns may overlap
+                    files = sorted({os.path.normpath(f)
+                                    for p in self.patterns
+                                    for f in glob.glob(f"{self.path}/{plate}/{row}/{col}/{p}")})
+
+                    if self.suffix is None and files:
+                        filename = os.path.basename(files[0])
+                        self.suffix = re.sub(r"^\d+", "", filename, count=1)
                         log.info(f"Set file suffix to {self.suffix}")
 
-                    fields = [os.path.normpath(f) for f in fields]
-                    fields = [os.path.basename(f) for f in fields]
-                    #fields = [f.replace(self.pattern[1:], "") for f in fields]
-                    fields = [f.replace(self.suffix, "") for f in fields]
+                    # The field is the file name without its suffix. Files with a different suffix
+                    # than the first one (e.g. .ome.tif next to .ome.tiff) use their own, and every
+                    # file's actual path is kept so read_image doesn't rebuild it from self.suffix
+                    fields = []
+                    for f in files:
+                        filename = os.path.basename(f)
+                        # endswith, not `in`: a .ome.tif suffix is also a substring of .ome.tiff
+                        if self.suffix and filename.endswith(self.suffix):
+                            field = filename[:-len(self.suffix)]
+                        else:
+                            field = filename[:len(filename) - len(re.sub(r"^\d+", "", filename, count=1))]
+
+                        key = (str(plate), str(conv[row]), str(col), str(field))
+                        if key in self.paths:
+                            raise ValueError(
+                                f"Field {field} of {plate}/{row}/{col} matches more than one file "
+                                f"({os.path.basename(self.paths[key])}, {filename}) - keep only one, "
+                                f"e.g. don't have both .ome.tif and .ome.tiff copies of an image"
+                            )
+                        self.paths[key] = f
+                        fields.append(field)
 
                     
                     if self.fields_filter is not None:
@@ -385,8 +415,17 @@ class AICSImageReader():
     def get_wells(self, plate):
         return self.wells[plate]
     
+    def image_path(self, query):
+        """Path of the file behind a query's field - the indexed one, so mixed suffixes within a
+        plate (e.g. .ome.tif and .ome.tiff) resolve correctly. Falls back to <field><suffix> for a
+        field that wasn't indexed (e.g. outside fields_filter), as before."""
+        key = (str(query.plate), str(query.row), str(query.col), str(query.field))
+        if key in self.paths:
+            return self.paths[key]
+        return f"{self.path}/{query.plate}/{ImageQuery.ID_TO_ROW[query.row]}/{query.col}/{query.field}{self.suffix}"
+
     def get_img(self, query):
-        img = BioImage(f"{self.path}/{query.plate}/{ImageQuery.ID_TO_ROW[query.row]}/{query.col}/{query.field}{self.suffix}")
+        img = BioImage(self.image_path(query))
         return img
     
     def get_fields(self, query):
@@ -395,9 +434,9 @@ class AICSImageReader():
     def read_image(self, query) -> np.ndarray:
         """Get a single image"""
         if not isinstance(query, ImageQuery):
-            raise TypeError("Query is not of type ImageQuery")    
-        
-        img = BioImage(f"{self.path}/{query.plate}/{ImageQuery.ID_TO_ROW[query.row]}/{query.col}/{query.field}{self.suffix}")
+            raise TypeError("Query is not of type ImageQuery")
+
+        img = BioImage(self.image_path(query))
 
         # The dask approach is slightly slower, BUT get_image_data reads everything and returns a view, which leads
         # to high memory usage as the data is kept in memory
