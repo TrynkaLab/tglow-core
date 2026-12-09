@@ -7,6 +7,9 @@
 - Indexing a well with no matching files no longer crashes with `IndexError` when it's the first well found.
 - 1536-well plates (rows A–Z, AA–AF) are now supported. The row lookup (`ImageQuery.ROW_TO_ID` / `ID_TO_ROW`, `build_well_index`) used to stop at row Y, so row Z and every two-letter row failed with a `KeyError`. It now covers A–ZZ. `ImageQuery.well_id_to_index` accepts one- or two-letter rows (e.g. `AF48`) and lowercase well ids; `get_row_letter` returns two-letter labels; `AICSImageReader` indexes `AA`–`AF` row folders. New helpers: `tglow_utils.row_number_to_label` and `row_label_to_number`.
 - `PerkinElmerParser.write_manifest`: the row column is now the full row label. It was the well id's first character, so `AA01` got row `A`.
+- QC report, Registration tab: per-plate heatmaps of the percentage of each well's cells passing registration QC (`tab_registration.build_registration_heatmaps`).
+- QC report, Scaling tab: wells with `qc_verdict = fail` in `well_qc.tsv` that fed the scaling factors (registered cells in the dynamic range, or sigmoid control wells from `sigmoid_inputs.tsv`) are added as warnings (`tab_scaling.failed_wells_used_for_scaling`). `build_scaling_tab` takes the new optional `object_features`, `well_qc_path`, `pattern` and `threshold` arguments.
+- `WarningLog.info()` records a note at level `info`; the written TSV gains a `level` column. `load_warnings` reads older files without it as all warnings. The report's warnings panel shows the level and only uses warning styling when at least one entry is a warning.
 
 # 0.2.0
 

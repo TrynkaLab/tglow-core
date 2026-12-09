@@ -63,12 +63,14 @@ def build_general_tab(measurements, blacklist_df, registration_manifest_path, pl
     }
 
 
-def build_registration_tab(object_features, pattern, threshold, registration_images_dir, n_samples, min_cells, rg_params):
+def build_registration_tab(object_features, pattern, threshold, registration_images_dir, n_samples, min_cells, rg_params,
+                           plate_formats):
     stats = tab_registration.build_registration_stats(object_features, pattern, threshold)
     if not stats["available"]:
         return {"available": False}
 
     density_fig = tab_registration.build_correlation_density_plot(object_features, pattern, threshold)
+    heatmaps = tab_registration.build_registration_heatmaps(object_features, pattern, threshold, plate_formats)
     samples = tab_registration.select_registration_samples(
         object_features, pattern, threshold, registration_images_dir, n_samples, min_cells)
 
@@ -78,6 +80,7 @@ def build_registration_tab(object_features, pattern, threshold, registration_ima
         "params": {"sc_registration_pattern": pattern, "sc_registration_thresh": threshold,
                     "qc_min_cells_registration": min_cells, **rg_params},
         "density_html": fig_to_div(density_fig),
+        "heatmaps_html": {plate: fig_to_div(fig) for plate, fig in heatmaps.items()},
         "sample_images_worst": samples["worst"],
         "sample_images_best": samples["best"],
     }
@@ -142,12 +145,15 @@ def build_intensity_tab(object_features, pattern, threshold, plate_formats):
     }
 
 
-def build_scaling_tab(scaling_index_path, sc_params, scaling_warnings_paths=None, sigmoid_inputs_path=None):
+def build_scaling_tab(scaling_index_path, sc_params, scaling_warnings_paths=None, sigmoid_inputs_path=None,
+                      object_features=None, well_qc_path=None, pattern="registration_corr", threshold=0.6):
     """Tab 6. scaling_warnings_paths are the scaling_warnings.tsv files written by
     calculate_scaling_factors/consensus_scaling_factors - surfaced here so the warnings
     sit next to the factors they are about, rather than only in the task's .command.err.
     sigmoid_inputs_path is calculate_scaling_factors' sigmoid_inputs.tsv, drawn as
     densities behind the sigmoid curves (None leaves the curves as they were).
+    With object_features and well_qc_path, wells that failed well QC but fed the scaling
+    factors are added as warnings (see tab_scaling.failed_wells_used_for_scaling).
     """
     scaling_index = tab_scaling.load_scaling_index(scaling_index_path)
     sigmoid_inputs = tab_scaling.load_sigmoid_inputs(sigmoid_inputs_path)
@@ -155,6 +161,11 @@ def build_scaling_tab(scaling_index_path, sc_params, scaling_warnings_paths=None
     sigmoid_plots = tab_scaling.build_sigmoid_plots(scaling_index, sigmoid_inputs)
 
     warnings_df = load_warnings(scaling_warnings_paths)
+    if object_features is not None:
+        qc_entries = tab_scaling.failed_wells_used_for_scaling(object_features, well_qc_path, pattern, threshold, sigmoid_inputs)
+        if qc_entries:
+            warnings_df = pd.concat([pd.DataFrame(qc_entries), warnings_df], ignore_index=True)
+    warnings = warnings_df.to_dict("records")
 
     return {
         "available": True,
@@ -163,8 +174,9 @@ def build_scaling_tab(scaling_index_path, sc_params, scaling_warnings_paths=None
         "sigmoid_html": {channel: fig_to_div(fig) for channel, fig in sigmoid_plots.items()},
         # A present-but-empty list renders as "no warnings", which is itself informative -
         # it distinguishes "the scaling scripts ran cleanly" from "no warnings file exists".
-        "warnings": warnings_df.to_dict("records"),
-        "warnings_checked": scaling_warnings_paths is not None,
+        "warnings": warnings,
+        "n_warnings": sum(w["level"] == "warning" for w in warnings),
+        "warnings_checked": scaling_warnings_paths is not None or bool(warnings),
     }
 
 
@@ -246,6 +258,7 @@ def build_report(
         "registration": build_registration_tab(
             measurements.object_features, qc_registration_pattern, qc_regcor,
             registration_images_dir, qc_n_sample_registration, qc_min_cells_registration, rg_params or {},
+            plate_formats,
         ),
         "intensity": build_intensity_tab(measurements.object_features, qc_registration_pattern, qc_regcor, plate_formats),
         "debris": build_debris_tab(measurements.image_features, qc_debris_max_pct, qc_debris_min_ratio, debris_samples_dir),
@@ -265,7 +278,10 @@ def build_report(
         context["decon"] = build_decon_tab(decon_samples_dir, dc_params or {})
 
     if show_scaling:
-        context["scaling"] = build_scaling_tab(scaling_index_path, sc_params or {}, scaling_warnings_paths, sigmoid_inputs_path)
+        context["scaling"] = build_scaling_tab(
+            scaling_index_path, sc_params or {}, scaling_warnings_paths, sigmoid_inputs_path,
+            measurements.object_features, well_qc_path, qc_registration_pattern, qc_regcor,
+        )
 
     template_source = resources.files("tglow.qc").joinpath("templates", "qc_report.html.j2").read_text()
     env = jinja2.Environment(autoescape=False, trim_blocks=True, lstrip_blocks=True)

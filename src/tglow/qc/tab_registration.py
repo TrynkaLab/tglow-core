@@ -1,5 +1,5 @@
-"""Tab 2 (registration) - qc'ed cell count, correlation distribution, and the
-worst/best-aligning example images.
+"""Tab 2 (registration) - qc'ed cell count, correlation distribution, per-well
+registration heatmaps, and the worst/best-aligning example images.
 
 Registration correlation is measured per-cell, per registered channel pair, as
 columns matching `qc_registration_pattern` (default "registration_corr") in
@@ -22,6 +22,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from tglow.qc.assets import histogram_bar, image_to_data_uri, style_plot
+from tglow.qc.plate_layout import build_well_grid, style_heatmap_axes
 from tglow.qc.registration import filter_registration_correlation, registration_correlation_columns
 
 log = logging.getLogger(__name__)
@@ -143,6 +144,50 @@ def build_field_alignment(object_features, pattern, threshold, min_cells):
     df["pct_aligned"] = 100 * df["n_aligned"] / df["n_cells"]
 
     return df[df["n_cells"] >= min_cells].reset_index()
+
+
+def build_registration_heatmaps(object_features, pattern, threshold, plate_formats):
+    """One heatmap per plate: the percentage of each well's cells that pass registration QC.
+
+    Same per-cell rule as the rest of this tab (filter_registration_correlation), pooled over
+    the well's cells rather than averaged over its fields, so a sparse field doesn't weigh as
+    much as a dense one. The colour scale is fixed to 0-100 so plates can be compared.
+    Returns {} when there are no registration columns.
+    """
+    if not registration_correlation_columns(object_features, pattern):
+        return {}
+
+    keys = ["plate", "row", "col", "well"]
+    per_well = object_features.groupby(keys).size().rename("n_cells").to_frame()
+    aligned = filter_registration_correlation(object_features, pattern, threshold).groupby(keys).size()
+    # reindex, not a join - a well where nothing aligned must show 0%, not a blank
+    per_well["n_aligned"] = aligned.reindex(per_well.index).fillna(0).astype(int)
+    per_well["pct_aligned"] = 100 * per_well["n_aligned"] / per_well["n_cells"]
+    per_well = per_well.reset_index()
+
+    figures = {}
+    for plate, plate_df in per_well.groupby("plate"):
+        grid, row_labels, col_labels = build_well_grid(
+            plate_df, row_col="row", col_col="col", value_col="pct_aligned", agg="mean", plate_format=plate_formats[plate]
+        )
+
+        fig = go.Figure(data=go.Heatmap(
+            z=grid,
+            x=col_labels,
+            y=row_labels,
+            zmin=0,
+            zmax=100,
+            colorscale="Viridis",
+            colorbar=dict(title="% qc'ed"),
+            hovertemplate="row %{y} col %{x}<br>cells passing registration QC: %{z:.1f}%<extra></extra>",
+        ))
+        fig.update_yaxes(autorange="reversed")
+        fig.update_layout(title=f"Cells passing registration QC (%) - plate {plate}", xaxis_title="Column", yaxis_title="Row")
+        style_heatmap_axes(fig)
+        style_plot(fig, square=False, white_bg=False)
+        figures[plate] = fig
+
+    return figures
 
 
 def index_registration_images(registration_images_dir):

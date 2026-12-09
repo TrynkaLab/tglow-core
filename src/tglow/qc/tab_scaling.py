@@ -15,11 +15,16 @@ import plotly.graph_objects as go
 from scipy.stats import gaussian_kde
 
 from tglow.qc.assets import style_plot
+from tglow.qc.registration import filter_registration_correlation
+from tglow.qc.tab_well_qc import load_well_qc
 from tglow.utils.tglow_utils import sigmoid
 
 log = logging.getLogger(__name__)
 
 SIGMOID_INPUT_COLS = ["plate", "channel", "well", "field", "lower", "upper"]
+
+# How many plate:well ids a failed-well warning spells out before summarising the rest
+MAX_LISTED_WELLS = 20
 
 
 def load_scaling_index(scaling_index_path):
@@ -33,6 +38,64 @@ def load_sigmoid_inputs(sigmoid_inputs_path):
 
     df = pd.read_csv(sigmoid_inputs_path, sep="\t", dtype={"plate": str})
     return df
+
+
+def _well_list(wells, flags):
+    """'P1:A01 (n_cells), P1:B03 (pct_registered)', capped at MAX_LISTED_WELLS."""
+    items = [f"{p}:{w} ({flags[(p, w)]})" if flags.get((p, w)) else f"{p}:{w}" for p, w in wells]
+    if len(items) > MAX_LISTED_WELLS:
+        items = items[:MAX_LISTED_WELLS] + [f"and {len(items) - MAX_LISTED_WELLS} more"]
+    return ", ".join(items)
+
+
+def failed_wells_used_for_scaling(object_features, well_qc_path, pattern, threshold, sigmoid_inputs=None):
+    """Warning entries (scaling_warnings.tsv rows) for wells that failed well QC but fed the scaling factors.
+
+    Well QC runs after scaling, so calculate_scaling_factors can't check this itself. Two
+    ways a well feeds the scaling:
+    - every well's cells that pass registration QC (the same filter calculate_scaling_factors
+      applies) go into the dynamic-range quantile;
+    - the control wells in sigmoid_inputs were used to fit the sigmoid.
+    Control wells used only for the plate offset aren't recorded anywhere the report can
+    read, so they're covered by the first check but not named as controls.
+
+    Returns [] when there is no well QC table or no failed well contributed.
+    """
+    if well_qc_path is None:
+        return []
+
+    well_qc = load_well_qc(well_qc_path)
+    failed = well_qc[well_qc["qc_verdict"] == "fail"]
+    if failed.empty:
+        return []
+
+    flags = {(str(r.plate), str(r.well)): r.qc_flags_fail for r in failed.itertuples()}
+
+    used = filter_registration_correlation(object_features, pattern, threshold)
+    used = set(zip(used["plate"].astype(str), used["well"].astype(str)))
+    failed_used = sorted(set(flags) & used)
+
+    controls = set()
+    if sigmoid_inputs is not None and not sigmoid_inputs.empty:
+        controls = set(zip(sigmoid_inputs["plate"].astype(str), sigmoid_inputs["well"].astype(str)))
+    failed_controls = sorted(set(flags) & controls)
+
+    entries = []
+    if failed_controls:
+        entries.append({
+            "source": "qc_report", "level": "warning", "category": "qc_failed_control_wells", "channel": "",
+            "message": f"{len(failed_controls)} control well(s) used to fit the sigmoid failed well QC: "
+                       f"{_well_list(failed_controls, flags)}. See the Well QC tab; to leave them out, "
+                       f"blacklist them or drop them from the control list and re-run.",
+        })
+    if failed_used:
+        entries.append({
+            "source": "qc_report", "level": "warning", "category": "qc_failed_wells_used", "channel": "",
+            "message": f"{len(failed_used)} well(s) that failed well QC contributed cells to the scaling "
+                       f"factors (dynamic range): {_well_list(failed_used, flags)}. See the Well QC tab; "
+                       f"to leave them out, blacklist them and re-run.",
+        })
+    return entries
 
 
 def build_scale_factor_barplot(scaling_index):

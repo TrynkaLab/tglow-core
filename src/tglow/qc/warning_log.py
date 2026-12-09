@@ -14,7 +14,9 @@ import pandas as pd
 
 log = logging.getLogger(__name__)
 
-COLUMNS = ["source", "category", "channel", "message"]
+# level is "warning" or "info". Files written before it existed have no level column and
+# are read back as all warnings (see load_warnings).
+COLUMNS = ["source", "level", "category", "channel", "message"]
 
 
 class WarningLog:
@@ -31,8 +33,17 @@ class WarningLog:
     def warn(self, message, category="general", channel=None):
         """Record a warning and log it, exactly as a bare log.warning would have."""
         log.warning(message)
+        self._record("warning", message, category, channel)
+
+    def info(self, message, category="general", channel=None):
+        """Record a note worth showing next to the warnings that isn't itself a problem, logged at INFO."""
+        log.info(message)
+        self._record("info", message, category, channel)
+
+    def _record(self, level, message, category, channel):
         self.entries.append({
             "source": self.source,
+            "level": level,
             "category": category,
             "channel": "" if channel is None else channel,
             "message": message,
@@ -52,7 +63,7 @@ class WarningLog:
 
 
 def load_warnings(paths):
-    """Concatenate zero or more scaling_warnings.tsv files into one DataFrame.
+    """Concatenate zero or more scaling_warnings.tsv files into one DataFrame, in COLUMNS order.
 
     Missing/unreadable paths are skipped rather than raised on - the report should still
     render if a warnings file went astray.
@@ -65,10 +76,13 @@ def load_warnings(paths):
         except Exception as exc:
             log.warning(f"Could not read warnings file {path}: {exc}")
             continue
-        if not df.empty:
-            frames.append(df)
+        if df.empty:
+            continue
+        if "level" not in df.columns:
+            df["level"] = "warning"
+        frames.append(df)
 
     if not frames:
         return pd.DataFrame(columns=COLUMNS)
 
-    return pd.concat(frames, ignore_index=True)
+    return pd.concat(frames, ignore_index=True).reindex(columns=COLUMNS).fillna("")
