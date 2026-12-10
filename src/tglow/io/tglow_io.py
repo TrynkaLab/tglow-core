@@ -3,6 +3,7 @@
 This module contains classes to read indexed image layouts (plate/row/col/field)
 and to parse PerkinElmer exports. Main public classes include:
 - `IndexedImageReader` / `PerkinElmerRawReader` for indexed TIFF images
+- `NikonND2Reader` for fields of a Nikon ND2 well file
 - `AICSImageReader` / `AICSImageWriter` for OME-TIFF stacks
 - `ProcessedImageProvider` for higher-level assembled stacks and processing
 """
@@ -25,6 +26,7 @@ from skimage import filters
 
 from tglow.io.image_query import ImageQuery
 from tglow.io.perkin_elmer_parser import PerkinElmerParser
+from tglow.io import nikon_nd2_parser as _nd2_parser
 from tglow.utils.tglow_utils import default_to_regular, build_well_index
 
 # Logging
@@ -232,7 +234,88 @@ class PerkinElmerRawReader(IndexedImageReader):
             index[plate][str(file['row'])][str(file['col'])][str(file['field'])][str(file['channel'])][str(file['plane'])] = f"{self.path}/{file['file']}"
             
         return default_to_regular(index)
-        
+
+
+class NikonND2Reader():
+    """Reads the fields of one Nikon ND2 well file as CZYX stacks.
+
+    The well and fields come from the file's XY point names (<well>_<NNNN>, see
+    nikon_nd2_parser). A field is read frame by frame into one array, so memory is
+    bounded by a single field, never the whole file. Use as a context manager, or call
+    close().
+    """
+
+    def __init__(self, path, plate, well=None) -> None:
+        """well: the well id (e.g. 'A01') for a file whose points don't name one, such as
+        a pseudowell from NikonND2Parser. When the file does name its well, a different
+        well is an error."""
+        nd2 = _nd2_parser._import_nd2()
+        self.path = path
+        self.plate = plate
+        self.metadata = _nd2_parser.read_nd2_metadata(path)
+
+        if self.metadata["well"] is None:
+            if well is None:
+                raise ValueError(f"{path} does not say which well it is ({self.metadata['no_well_reason']}); "
+                                 f"pass well, e.g. its pseudowell from pseudowells.tsv")
+            self.row, self.col = ImageQuery.well_id_to_index(well)
+            self.well = ImageQuery("", self.row, self.col, None).get_well_id()
+        else:
+            self.well = self.metadata["well"]
+            self.row = self.metadata["row"]
+            self.col = self.metadata["col"]
+            if well is not None and ImageQuery.well_id_to_index(well) != (self.row, self.col):
+                raise ValueError(f"{path} holds well {self.well}, not {well}")
+        # 1-based field -> XY point index in the file
+        self.field_to_p = {p["field"]: p["p_index"] for p in self.metadata["points"]}
+        self.fields = sorted(self.field_to_p)
+
+        self.channel_names = [f"ch{c['index']} - {c['name']}" for c in self.metadata["channels"]]
+        v = self.metadata["voxel_size_um"]
+        self.pixel_sizes = (v["z"], v["y"], v["x"])
+
+        self._file = nd2.ND2File(path)
+        # XY point index -> [(frame index, z index)]
+        self._frames = collections.defaultdict(list)
+        for seq, idx in enumerate(self._file.loop_indices):
+            self._frames[idx.get("P", 0)].append((seq, idx.get("Z", 0)))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+
+    def get_queries(self):
+        """One ImageQuery per field of the well."""
+        return [ImageQuery(self.plate, self.row, self.col, field) for field in self.fields]
+
+    def read_stack(self, query) -> np.ndarray:
+        """CZYX array of the query's field."""
+        if not isinstance(query, ImageQuery):
+            raise TypeError("Query is not of type ImageQuery")
+        if int(query.row) != self.row or int(query.col) != self.col:
+            raise ValueError(f"{self.path} holds well {self.well}, not {query.get_well_id()}")
+        field = int(query.field)
+        if field not in self.field_to_p:
+            raise ValueError(f"{self.path} has no field {field} (fields: {self.fields})")
+
+        sizes = self._file.sizes
+        n_c, n_z = sizes.get("C", 1), sizes.get("Z", 1)
+        stack = np.empty((n_c, n_z, sizes["Y"], sizes["X"]), dtype=self._file.dtype)
+        frames = self._frames[self.field_to_p[field]]
+        if len(frames) != n_z:
+            raise ValueError(f"{self.path} field {field}: expected {n_z} planes, found {len(frames)} frames")
+        for seq, z in frames:
+            # (C, Y, X), or (Y, X) for a single channel
+            stack[:, z] = self._file.read_frame(seq).reshape(n_c, sizes["Y"], sizes["X"])
+        return stack
+
 
 class AICSImageReader():
     """Reads image data from ome tiffs in a folder structure /plate/row/col/field.ome.tiff where field.ome.tiff is a CZYX array"""
@@ -410,7 +493,9 @@ class AICSImageReader():
         log.info(wells)
     
     def __list_directories__(self, path):
-        return sorted(name for name in os.listdir(path) if os.path.isdir(os.path.join(path, name)))
+        # Hidden folders (e.g. .claude, .ipynb_checkpoints) are never a plate, row or column
+        return sorted(name for name in os.listdir(path)
+                      if not name.startswith(".") and os.path.isdir(os.path.join(path, name)))
     
     def get_wells(self, plate):
         return self.wells[plate]

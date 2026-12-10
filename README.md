@@ -10,6 +10,7 @@ Key features
 - Read and write CYZX / ZYX / YX image arrays via `AICSImageReader` /
 	`AICSImageWriter` (wrappers around `bioio`)
 - Parse Revity/PerkinElmer `Index.xml` exports (`PerkinElmerParser`) and convert to a simple, Python-friendly index
+- Parse Nikon NIS-Elements ND2 well files (`NikonND2Parser`, `NikonND2Reader`) into the same index layout
 - Convert large Revity/PerkinElmer exports to a much lower number of `/plate/row/col/field.ome.tiff` files
 - Index and query plate/row/col/field image layouts using an `ImageQuery` object
 - Utilities for registration, flatfield correction and numeric conversions designed to work with `tglow-pipeline`

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tglow-core"
 version = "0.2.0"
-description = "Python library and runners for tglow pipeline, interfacing with plate/row/col/field.ome.tiff images and Revity Opera Phenix and Operetta exports"
+description = "Python library and runners for tglow pipeline, interfacing with plate/row/col/field.ome.tiff images Revity Opera Phenix and Operetta exports, and Nikon ND2 files"
 readme = "README.md"
 requires-python = ">=3.10, <4"
 license = { text = "MIT" }
@@ -32,6 +32,8 @@ dependencies = [
     # bioio-tifffile installed is enough to fix mask reading - no code change needed in
     # AICSImageReader/ProcessedImageProvider.
     "bioio-tifffile>=1.0",
+    # Nikon ND2 well files (tglow.io.nikon_nd2_parser); imported lazily, only needed for ND2 input
+    "nd2>=0.10",
     "numpy>=1.26.4",
     "ome_model>=6.3.6",
     "scipy",
